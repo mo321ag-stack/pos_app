@@ -179,11 +179,23 @@ nav.tabbar button .ic{font-size:18px;}
 .switch .knob{position:absolute;top:2px;right:2px;width:20px;height:20px;background:#fff;border-radius:50%;transition:.15s;}
 .switch.on .knob{right:22px;}
 .settings-row{display:flex;justify-content:space-between;align-items:center;background:var(--surface);border:1px solid var(--border);padding:14px;border-radius:12px;margin-bottom:10px;}
+
+/* الماسح الضوئي بالكاميرا */
+.scan-modal{position:fixed;inset:0;background:#000;z-index:90;display:flex;flex-direction:column;}
+.scan-header{display:flex;align-items:center;gap:10px;padding:14px 16px;background:#000;color:#fff;}
+.scan-header h3{margin:0;flex:1;font-size:15px;}
+.scan-header button{background:rgba(255,255,255,.15);border:none;color:#fff;width:34px;height:34px;border-radius:10px;font-size:16px;cursor:pointer;}
+#qr-reader{flex:1;}
+.scan-hint{color:#fff;text-align:center;padding:14px;font-size:13px;opacity:.8;}
+.field-with-btn{display:flex;gap:8px;}
+.field-with-btn input{flex:1;}
+.field-with-btn button{white-space:nowrap;}
 </style>
 </head>
 <body data-theme="light">
 <div class="app" id="app"></div>
 
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script>
 /* ============ حالة التطبيق ============ */
 const State = {
@@ -459,7 +471,10 @@ function renderSales(){
   const total = State.cart.reduce((s,i)=> s + i.qty*i.price, 0);
   return `
     <div class="search-bar">
-      <input placeholder="ابحث بالاسم أو امسح الباركود…" value="${escapeHtml(q)}" oninput="State._saleQuery=this.value; renderSalesListOnly();">
+      <input id="sale-search-input" placeholder="ابحث بالاسم، امسح الباركود بجهاز خارجي، أو استخدم الكاميرا…" value="${escapeHtml(q)}"
+        oninput="State._saleQuery=this.value; renderSalesListOnly();"
+        onkeydown="handleSaleSearchKeydown(event)">
+      <button class="btn btn-primary" onclick="openScanner('sale')">📷</button>
     </div>
     <div id="sale-product-list">${saleProductListHtml(list)}</div>
 
@@ -689,6 +704,101 @@ async function resetAllData(){
 }
 
 /* ============ المودال ============ */
+/* ============ الماسح الضوئي بالكاميرا ============ */
+let _scanner = null;
+State._scanTarget = null; // 'product' أو 'sale'
+
+function openScanner(target){
+  State._scanTarget = target;
+  const app = document.getElementById('app');
+  const div = document.createElement('div');
+  div.id = 'scan-overlay';
+  div.innerHTML = `
+    <div class="scan-modal">
+      <div class="scan-header">
+        <h3>وجّه الكاميرا نحو الباركود</h3>
+        <button onclick="closeScanner()">✕</button>
+      </div>
+      <div id="qr-reader"></div>
+      <div class="scan-hint">لازم توافق على إذن الكاميرا من المتصفح أول مرة</div>
+    </div>
+  `;
+  app.appendChild(div);
+
+  if (typeof Html5Qrcode === 'undefined') {
+    document.getElementById('qr-reader').innerHTML = '<p style="color:#fff;text-align:center;padding:20px;">تعذّر تحميل مكتبة الكاميرا. تأكد من اتصالك بالإنترنت وحاول تاني.</p>';
+    return;
+  }
+
+  _scanner = new Html5Qrcode('qr-reader');
+  const config = { fps: 10, qrbox: { width: 260, height: 160 } };
+  _scanner.start(
+    { facingMode: 'environment' },
+    config,
+    (decodedText) => onBarcodeDetected(decodedText),
+    () => {} // تجاهل أخطاء عدم القراءة اللحظية، طبيعية أثناء البحث عن الباركود
+  ).catch((err) => {
+    document.getElementById('qr-reader').innerHTML =
+      '<p style="color:#fff;text-align:center;padding:20px;">تعذّر فتح الكاميرا. تأكد إنك سمحت للموقع بالوصول للكاميرا من إعدادات المتصفح.</p>';
+    console.error('camera start error', err);
+  });
+}
+
+function closeScanner(){
+  const finish = () => {
+    const overlay = document.getElementById('scan-overlay');
+    if (overlay) overlay.remove();
+    _scanner = null;
+  };
+  if (_scanner) {
+    _scanner.stop().then(finish).catch(finish);
+  } else {
+    finish();
+  }
+}
+
+function onBarcodeDetected(code){
+  const target = State._scanTarget;
+  closeScanner();
+  if (target === 'product') {
+    // نملأ حقل الباركود في نموذج المنتج المفتوح
+    const field = document.getElementById('pf-barcode');
+    if (field) field.value = code;
+    showToast('تم قراءة الباركود: ' + code);
+  } else if (target === 'sale') {
+    handleScannedBarcode(code);
+  }
+}
+
+/* البحث عن منتج بالباركود المقروء وإضافته للفاتورة مباشرة (يُستخدم مع الكاميرا وماسح الباركود الخارجي) */
+function handleScannedBarcode(code){
+  const p = State.products.find(x => x.barcode && x.barcode === code.trim());
+  if (p) {
+    addToCart(p.id);
+    showToast('أُضيف: ' + p.name);
+  } else {
+    showToast('لا يوجد منتج بهذا الباركود: ' + code);
+  }
+}
+
+/* التقاط الإدخال من ماسح باركود خارجي (USB/Bluetooth) يعمل كلوحة مفاتيح:
+   بيكتب الأرقام بسرعة كبيرة ثم يرسل Enter تلقائيًا */
+function handleSaleSearchKeydown(e){
+  if (e.key === 'Enter') {
+    const code = State._saleQuery.trim();
+    if (code) {
+      const p = State.products.find(x => x.barcode === code);
+      if (p) {
+        addToCart(p.id);
+        State._saleQuery = '';
+        renderSalesListOnly();
+        e.target.value = '';
+        showToast('أُضيف: ' + p.name);
+      }
+    }
+  }
+}
+
 function closeModal(){ State._modalType=null; State.editingProduct=null; State.editingSupplier=null; render(); }
 function renderModal(){
   if(State._modalType==='product'){
@@ -697,7 +807,12 @@ function renderModal(){
       <div class="modal">
         <h2>${p.id? 'تعديل منتج':'إضافة منتج'}</h2>
         <div class="field"><label>اسم المنتج</label><input id="pf-name" value="${escapeHtml(p.name)}"></div>
-        <div class="field"><label>الباركود</label><input id="pf-barcode" value="${escapeHtml(p.barcode||'')}"></div>
+        <div class="field"><label>الباركود</label>
+          <div class="field-with-btn">
+            <input id="pf-barcode" value="${escapeHtml(p.barcode||'')}">
+            <button type="button" class="btn btn-outline" onclick="openScanner('product')">📷 مسح</button>
+          </div>
+        </div>
         <div class="field-row">
           <div class="field"><label>سعر الشراء</label><input id="pf-purchase" type="number" step="0.01" value="${p.purchasePrice}"></div>
           <div class="field"><label>سعر البيع</label><input id="pf-sale" type="number" step="0.01" value="${p.salePrice}"></div>
