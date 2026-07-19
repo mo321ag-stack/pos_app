@@ -1,6 +1,5 @@
-const CACHE_NAME = 'pos-app-cache-v1';
+const CACHE_NAME = 'pos-app-cache-v2';
 const APP_SHELL = [
-  './index.html',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
@@ -22,9 +21,28 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Cache-first لملفات التطبيق نفسه، وترجع للشبكة لأي حاجة تانية (مثل خطوط جوجل)
+// index.html والتنقل: نجرب الشبكة الأول دايمًا (عشان أي تحديث يظهر فورًا)، ونرجع للكاش بس لو مفيش نت
+// الملفات الثابتة (الأيقونات وmanifest): كاش أولًا، لأنها نادرًا ما تتغير
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+
+  const isNavigation = event.request.mode === 'navigate' || event.request.url.endsWith('.html');
+
+  if (isNavigation) {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
