@@ -217,7 +217,7 @@ async function loadAll(){
     State.suppliers = s ? JSON.parse(s) : seedSuppliers();
     State.sales = sa ? JSON.parse(sa) : [];
     State.purchases = pu ? JSON.parse(pu) : [];
-    State.theme = th || 'light';
+    State.theme = th ? JSON.parse(th) : 'light';
     if(!p) await save(K.products, State.products);
     if(!s) await save(K.suppliers, State.suppliers);
   }catch(e){
@@ -232,13 +232,13 @@ async function loadAll(){
 
 async function safeGet(key){
   try{
-    const r = await window.storage.get(key, false);
-    return r ? r.value : null;
-  }catch(e){ return null; }
+    const v = localStorage.getItem(key);
+    return v; // ملحوظة: القيمة متخزنة بالفعل كنص JSON، مطابقة لنفس تنسيق save()
+  }catch(e){ console.error('storage read error', key, e); return null; }
 }
 async function save(key, value){
-  try{ await window.storage.set(key, JSON.stringify(value), false); }
-  catch(e){ console.error('storage save error', key, e); showToast('تعذّر الحفظ، حاول مرة أخرى'); }
+  try{ localStorage.setItem(key, JSON.stringify(value)); }
+  catch(e){ console.error('storage save error', key, e); showToast('تعذّر الحفظ، تأكد إن مساحة التخزين بالمتصفح مش ممتلئة'); }
 }
 
 function seedProducts(){
