@@ -205,30 +205,40 @@ const State = {
   suppliers: [],
   sales: [],
   purchases: [],
+  returns: [],
   cart: [], // {productId, name, price, qty, cost}
   purchaseDraft: { supplierId: null, items: [] },
   editingProduct: null,
   editingSupplier: null,
   loaded: false,
+  adminUnlocked: false, // بيتصفّر تلقائيًا كل ما تقفل الصفحة وتفتحها تاني
+  _returnRestock: true,
 };
+
+const DEFAULT_ADMIN_PASSWORD = '1234';
+let _authCallback = null;
+let _authError = '';
 
 const K = {
   products: 'pos:products',
   suppliers: 'pos:suppliers',
   sales: 'pos:sales',
   purchases: 'pos:purchases',
+  returns: 'pos:returns',
   theme: 'pos:theme',
+  adminPassword: 'pos:adminPassword',
 };
 
 async function loadAll(){
   try{
-    const [p, s, sa, pu, th] = await Promise.all([
-      safeGet(K.products), safeGet(K.suppliers), safeGet(K.sales), safeGet(K.purchases), safeGet(K.theme)
+    const [p, s, sa, pu, re, th] = await Promise.all([
+      safeGet(K.products), safeGet(K.suppliers), safeGet(K.sales), safeGet(K.purchases), safeGet(K.returns), safeGet(K.theme)
     ]);
     State.products = p ? JSON.parse(p) : seedProducts();
     State.suppliers = s ? JSON.parse(s) : seedSuppliers();
     State.sales = sa ? JSON.parse(sa) : [];
     State.purchases = pu ? JSON.parse(pu) : [];
+    State.returns = re ? JSON.parse(re) : [];
     State.theme = th ? JSON.parse(th) : 'light';
     if(!p) await save(K.products, State.products);
     if(!s) await save(K.suppliers, State.suppliers);
@@ -240,6 +250,48 @@ async function loadAll(){
   State.loaded = true;
   document.body.setAttribute('data-theme', State.theme);
   render();
+}
+
+function getAdminPassword(){
+  try{ return localStorage.getItem(K.adminPassword) || DEFAULT_ADMIN_PASSWORD; }
+  catch(e){ return DEFAULT_ADMIN_PASSWORD; }
+}
+function setAdminPassword(newPass){
+  try{ localStorage.setItem(K.adminPassword, newPass); }
+  catch(e){ showToast('تعذّر حفظ كلمة السر الجديدة'); }
+}
+
+/* بوابة الحماية: بتشغل callback على طول لو متفتحة أصلاً في نفس الجلسة، وإلا بتطلب كلمة السر الأول */
+function requireAdmin(callback){
+  if(State.adminUnlocked){ callback(); return; }
+  _authCallback = callback;
+  _authError = '';
+  State._modalType = 'password';
+  render();
+  setTimeout(()=>{ const el=document.getElementById('auth-pass'); if(el) el.focus(); }, 50);
+}
+function submitAdminPassword(){
+  const val = document.getElementById('auth-pass').value;
+  if(val === getAdminPassword()){
+    State.adminUnlocked = true;
+    const cb = _authCallback; _authCallback = null;
+    State._modalType = null;
+    render();
+    if(cb) cb();
+  }else{
+    _authError = 'كلمة السر غير صحيحة، حاول تاني';
+    render();
+    setTimeout(()=>{ const el=document.getElementById('auth-pass'); if(el) el.focus(); }, 50);
+  }
+}
+function changeAdminPassword(){
+  requireAdmin(()=>{
+    const newPass = prompt('أدخل كلمة سر جديدة (٤ خانات على الأقل):');
+    if(newPass === null) return;
+    if(newPass.trim().length < 4){ showToast('كلمة السر قصيرة جدًا'); return; }
+    setAdminPassword(newPass.trim());
+    showToast('تم تغيير كلمة السر بنجاح');
+  });
 }
 
 async function safeGet(key){
@@ -293,6 +345,7 @@ function render(){
     case 'stock': body = renderStock(); title='المخزون'; showBack=true; break;
     case 'suppliers': body = renderSuppliers(); title='الموردون'; showBack=true; break;
     case 'reports': body = renderReports(); title='التقارير'; showBack=true; break;
+    case 'returns': body = renderReturns(); title='المرتجعات'; showBack=true; break;
     case 'settings': body = renderSettings(); title='الإعدادات'; showBack=true; break;
   }
 
@@ -326,13 +379,13 @@ function renderHome(){
   const items = [
     ['sales','🛒','المبيعات'], ['purchases','🚚','المشتريات'], ['products','📦','المنتجات'],
     ['stock','🏬','المخزون', lowCount], ['suppliers','🧑‍🤝‍🧑','الموردون'],
-    ['reports','📊','التقارير'], ['settings','⚙️','الإعدادات'],
+    ['returns','↩️','المرتجعات', null, true], ['reports','📊','التقارير'], ['settings','⚙️','الإعدادات'],
   ];
   return `<div class="home-grid">
-    ${items.map(([v,ic,lbl,badge])=>`
-      <div class="home-card" onclick="goto('${v}')">
+    ${items.map(([v,ic,lbl,badge,locked])=>`
+      <div class="home-card" onclick="${locked ? `requireAdmin(()=>goto('${v}'))` : `goto('${v}')`}">
         <span class="ic">${ic}</span>
-        <div class="label">${lbl}</div>
+        <div class="label">${lbl} ${locked?'🔒':''}</div>
         ${badge ? `<div class="badge">${badge} ناقص</div>` : ''}
       </div>`).join('')}
   </div>`;
@@ -630,6 +683,74 @@ async function completePurchase(){
   showToast('تم حفظ فاتورة الشراء');
 }
 
+/* ============ المرتجعات (محمية بباسورد) ============ */
+function renderReturns(){
+  if(!State.adminUnlocked){
+    return `
+      <div class="empty" style="padding:60px 20px;">
+        <div style="font-size:36px;margin-bottom:10px;">🔒</div>
+        هذا القسم محمي بكلمة سر
+        <div style="margin-top:16px;">
+          <button class="btn btn-primary" onclick="requireAdmin(()=>render())">فتح القسم</button>
+        </div>
+      </div>`;
+  }
+  return `
+    <div class="field">
+      <label>المنتج</label>
+      <select id="rt-product" onchange="onReturnProductChange()">
+        <option value="">اختر منتج…</option>
+        ${State.products.map(p=>`<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>الكمية المرتجعة</label><input id="rt-qty" type="number" min="1" value="1"></div>
+      <div class="field"><label>سعر الوحدة</label><input id="rt-price" type="number" step="0.01" value="0"></div>
+    </div>
+    <div class="settings-row">
+      <span>إرجاع الكمية للمخزون (منتج سليم)؟</span>
+      <div class="switch ${State._returnRestock?'on':''}" onclick="toggleReturnRestock()"><div class="knob"></div></div>
+    </div>
+    <button class="btn btn-primary btn-block" onclick="completeReturn()">تسجيل المرتجع ↩️</button>
+
+    <div class="section-title">آخر المرتجعات</div>
+    ${State.returns.length ? [...State.returns].reverse().slice(0,20).map(r=>`
+      <div class="list-item">
+        <div class="info">
+          <div class="title">${escapeHtml(r.productName)}</div>
+          <div class="meta">${new Date(r.date).toLocaleDateString('ar-EG')} · الكمية: ${r.qty} ${r.restocked?'· رجعت للمخزون':'· لم ترجع (تالف)'}</div>
+        </div>
+        <div class="price">-${(r.qty*r.price).toFixed(2)}</div>
+      </div>
+    `).join('') : `<div class="empty">لا توجد مرتجعات مسجلة بعد</div>`}
+  `;
+}
+function onReturnProductChange(){
+  const pid = parseInt(document.getElementById('rt-product').value);
+  const p = State.products.find(x=>x.id===pid);
+  if(p) document.getElementById('rt-price').value = p.salePrice;
+}
+function toggleReturnRestock(){ State._returnRestock = !State._returnRestock; render(); }
+async function completeReturn(){
+  const pid = parseInt(document.getElementById('rt-product').value);
+  const qty = parseFloat(document.getElementById('rt-qty').value)||0;
+  const price = parseFloat(document.getElementById('rt-price').value)||0;
+  const p = State.products.find(x=>x.id===pid);
+  if(!p || qty<=0){ showToast('اختر منتج وأدخل كمية صحيحة'); return; }
+  const ret = {
+    id: nextId(State.returns),
+    date: new Date().toISOString(),
+    productId: pid, productName: p.name,
+    qty, price, cost: p.purchasePrice,
+    restocked: State._returnRestock,
+  };
+  State.returns.push(ret);
+  if(State._returnRestock) p.quantity += qty;
+  await save(K.returns, State.returns);
+  await save(K.products, State.products);
+  render();
+  showToast('تم تسجيل المرتجع');
+}
 /* ============ التقارير ============ */
 function renderReports(){
   const now = new Date();
@@ -638,34 +759,58 @@ function renderReports(){
 
   const todaySales = State.sales.filter(s=> new Date(s.date) >= startToday);
   const weekSales = State.sales.filter(s=> new Date(s.date) >= startWeek);
+  const weekReturns = State.returns.filter(r=> new Date(r.date) >= startWeek);
 
   const sum = arr => arr.reduce((s,sale)=> s + sale.total, 0);
-  const profit = arr => arr.reduce((s,sale)=> s + sale.items.reduce((x,it)=> x + (it.price-it.cost)*it.qty, 0), 0);
-
-  const salesCount = {};
-  State.sales.forEach(s=> s.items.forEach(it=>{ salesCount[it.name] = (salesCount[it.name]||0)+it.qty; }));
-  const top = Object.entries(salesCount).sort((a,b)=>b[1]-a[1]).slice(0,5);
+  const returnsTotal = arr => arr.reduce((s,r)=> s + r.qty*r.price, 0);
 
   const low = State.products.filter(p=>p.quantity<=p.minQuantity);
 
-  return `
+  // الجزء المفتوح للكاشير: إجمالي مبيعات اليوم فقط + المنتجات الناقصة (تشغيلي، مش مالي)
+  let html = `
     <div class="stat-grid">
       <div class="stat-card"><div class="lbl">مبيعات اليوم</div><div class="val">${sum(todaySales).toFixed(2)}</div></div>
-      <div class="stat-card"><div class="lbl">مبيعات الأسبوع</div><div class="val">${sum(weekSales).toFixed(2)}</div></div>
-      <div class="stat-card"><div class="lbl">ربح اليوم</div><div class="val">${profit(todaySales).toFixed(2)}</div></div>
-      <div class="stat-card"><div class="lbl">ربح الأسبوع</div><div class="val">${profit(weekSales).toFixed(2)}</div></div>
+      <div class="stat-card"><div class="lbl">عدد فواتير اليوم</div><div class="val">${todaySales.length}</div></div>
     </div>
-
-    <div class="section-title">الأكثر مبيعًا</div>
-    ${top.length? top.map(([name,qty])=>`
-      <div class="list-item"><div class="info"><div class="title">${escapeHtml(name)}</div></div><span class="pill pill-ok">${qty} تم بيعها</span></div>
-    `).join('') : `<div class="empty">لا توجد بيانات مبيعات بعد</div>`}
 
     <div class="section-title">منتجات ناقصة</div>
     ${low.length? low.map(p=>`
       <div class="list-item"><div class="info"><div class="title">${escapeHtml(p.name)}</div></div><span class="pill pill-low">${p.quantity} ${p.unit}</span></div>
     `).join('') : `<div class="empty">لا يوجد نقص حاليًا 👍</div>`}
   `;
+
+  if(!State.adminUnlocked){
+    html += `
+      <div class="empty" style="padding:40px 20px;margin-top:10px;background:var(--surface);border:1px solid var(--border);border-radius:14px;">
+        <div style="font-size:30px;margin-bottom:8px;">🔒</div>
+        الأرباح والتقرير الأسبوعي الكامل محميين بكلمة سر
+        <div style="margin-top:14px;">
+          <button class="btn btn-primary" onclick="requireAdmin(()=>render())">فتح التقرير الكامل</button>
+        </div>
+      </div>`;
+    return html;
+  }
+
+  const profit = arr => arr.reduce((s,sale)=> s + sale.items.reduce((x,it)=> x + (it.price-it.cost)*it.qty, 0), 0);
+  const salesCount = {};
+  State.sales.forEach(s=> s.items.forEach(it=>{ salesCount[it.name] = (salesCount[it.name]||0)+it.qty; }));
+  const top = Object.entries(salesCount).sort((a,b)=>b[1]-a[1]).slice(0,5);
+
+  html += `
+    <div class="section-title">التقرير الأسبوعي (محمي) 🔓</div>
+    <div class="stat-grid">
+      <div class="stat-card"><div class="lbl">مبيعات الأسبوع</div><div class="val">${sum(weekSales).toFixed(2)}</div></div>
+      <div class="stat-card"><div class="lbl">ربح اليوم</div><div class="val">${profit(todaySales).toFixed(2)}</div></div>
+      <div class="stat-card"><div class="lbl">ربح الأسبوع</div><div class="val">${profit(weekSales).toFixed(2)}</div></div>
+      <div class="stat-card"><div class="lbl">مرتجعات الأسبوع</div><div class="val">-${returnsTotal(weekReturns).toFixed(2)}</div></div>
+    </div>
+
+    <div class="section-title">الأكثر مبيعًا</div>
+    ${top.length? top.map(([name,qty])=>`
+      <div class="list-item"><div class="info"><div class="title">${escapeHtml(name)}</div></div><span class="pill pill-ok">${qty} تم بيعها</span></div>
+    `).join('') : `<div class="empty">لا توجد بيانات مبيعات بعد</div>`}
+  `;
+  return html;
 }
 
 /* ============ الإعدادات ============ */
@@ -681,10 +826,14 @@ function renderSettings(){
     <div class="settings-row">
       <span>عدد الفواتير</span><b>${State.sales.length}</b>
     </div>
+    <div class="settings-row" style="cursor:pointer;" onclick="changeAdminPassword()">
+      <span>🔒 تغيير كلمة سر المرتجعات والتقارير</span><span>›</span>
+    </div>
     <button class="btn btn-danger btn-block" onclick="resetAllData()">إعادة تعيين كل البيانات 🗑️</button>
     <p style="font-size:12px;color:var(--muted);margin-top:14px;line-height:1.7;">
-      هذه نسخة تجريبية على المتصفح لتوضيح فكرة التطبيق. البيانات محفوظة على حسابك في هذه المحادثة فقط،
-      وليست مربوطة بأي سيرفر خارجي.
+      هذه نسخة تجريبية على المتصفح لتوضيح فكرة التطبيق. البيانات محفوظة على متصفحك فقط وليست مربوطة بأي سيرفر خارجي.
+      <br><br>
+      ⚠️ ملحوظة أمان مهمة: كلمة السر دي بتحمي من فتح القسم بالغلط أو من شخص عادي بيستخدم التطبيق، لكنها مش حماية قوية بمعنى تقني، لأن أي حد عنده خبرة بسيطة يقدر يشوف كود الموقع من المتصفح. لو محتاج حماية حقيقية وبيانات حساسة أوي، ده محتاج سيرفر خلفي (Backend) فعلي مش موقع ثابت زي ده.
     </p>
   `;
 }
@@ -708,8 +857,12 @@ async function resetAllData(){
 let _scanner = null;
 State._scanTarget = null; // 'product' أو 'sale'
 
+let _torchOn = false;
+let _torchSupported = false;
+
 function openScanner(target){
   State._scanTarget = target;
+  _torchOn = false; _torchSupported = false;
   const app = document.getElementById('app');
   const div = document.createElement('div');
   div.id = 'scan-overlay';
@@ -717,10 +870,11 @@ function openScanner(target){
     <div class="scan-modal">
       <div class="scan-header">
         <h3>وجّه الكاميرا نحو الباركود</h3>
+        <button id="torch-btn" onclick="toggleTorch()" style="display:none;">🔦</button>
         <button onclick="closeScanner()">✕</button>
       </div>
       <div id="qr-reader"></div>
-      <div class="scan-hint">لازم توافق على إذن الكاميرا من المتصفح أول مرة</div>
+      <div class="scan-hint">قرّب الكاميرا واثبّت إيدك شوية، وحاول تكون الإضاءة كويسة لأعلى دقة</div>
     </div>
   `;
   app.appendChild(div);
@@ -730,18 +884,60 @@ function openScanner(target){
     return;
   }
 
-  _scanner = new Html5Qrcode('qr-reader');
-  const config = { fps: 10, qrbox: { width: 260, height: 160 } };
+  // نحدد صيغ الباركود التجارية الشائعة بس (بدل كل الصيغ) عشان نرفع سرعة ودقة القراءة،
+  // ونفعّل الكاشف المدمج في المتصفح (أدق وأسرع بكتير من المكتبة البرمجية) لو متاح
+  const scannerConfigOptions = {
+    formatsToSupport: [
+      Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8,
+      Html5QrcodeSupportedFormats.UPC_A, Html5QrcodeSupportedFormats.UPC_E,
+      Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.CODE_39,
+      Html5QrcodeSupportedFormats.CODABAR, Html5QrcodeSupportedFormats.ITF,
+      Html5QrcodeSupportedFormats.QR_CODE,
+    ],
+    verbose: false,
+    experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+  };
+  _scanner = new Html5Qrcode('qr-reader', scannerConfigOptions);
+
+  const config = {
+    fps: 15,
+    qrbox: { width: 300, height: 140 }, // مستطيل عريض مناسب لباركود المنتجات (خطوط أفقية)
+    aspectRatio: 1.6,
+    videoConstraints: {
+      facingMode: 'environment',
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+    },
+  };
+
   _scanner.start(
     { facingMode: 'environment' },
     config,
     (decodedText) => onBarcodeDetected(decodedText),
     () => {} // تجاهل أخطاء عدم القراءة اللحظية، طبيعية أثناء البحث عن الباركود
-  ).catch((err) => {
+  ).then(() => {
+    // إظهار زر الفلاش تلقائيًا لو الكاميرا بتدعمه (مفيد جدًا في الإضاءة الضعيفة)
+    try{
+      const track = _scanner.getRunningTrackCameraCapabilities ? _scanner.getRunningTrackCameraCapabilities() : null;
+      if(track && track.torchFeature && track.torchFeature().isSupported()){
+        _torchSupported = true;
+        document.getElementById('torch-btn').style.display = 'flex';
+      }
+    }catch(e){ /* بعض المتصفحات (خصوصًا آيفون) مش بتدعم التحكم في الفلاش برمجيًا */ }
+  }).catch((err) => {
     document.getElementById('qr-reader').innerHTML =
       '<p style="color:#fff;text-align:center;padding:20px;">تعذّر فتح الكاميرا. تأكد إنك سمحت للموقع بالوصول للكاميرا من إعدادات المتصفح.</p>';
     console.error('camera start error', err);
   });
+}
+
+function toggleTorch(){
+  if(!_scanner || !_torchSupported) return;
+  _torchOn = !_torchOn;
+  try{
+    const track = _scanner.getRunningTrackCameraCapabilities();
+    track.torchFeature().apply(_torchOn);
+  }catch(e){ console.error('torch toggle error', e); }
 }
 
 function closeScanner(){
@@ -801,6 +997,22 @@ function handleSaleSearchKeydown(e){
 
 function closeModal(){ State._modalType=null; State.editingProduct=null; State.editingSupplier=null; render(); }
 function renderModal(){
+  if(State._modalType==='password'){
+    return `<div class="modal-bg">
+      <div class="modal">
+        <h2>🔒 هذا القسم محمي</h2>
+        <div class="field">
+          <label>كلمة السر</label>
+          <input id="auth-pass" type="password" inputmode="numeric" onkeydown="if(event.key==='Enter') submitAdminPassword()">
+        </div>
+        ${_authError ? `<p style="color:var(--danger);font-size:13px;margin:-4px 0 8px;">${escapeHtml(_authError)}</p>` : ''}
+        <div class="modal-actions">
+          <button class="btn btn-outline" style="flex:1;" onclick="_authCallback=null; closeModal();">إلغاء</button>
+          <button class="btn btn-primary" style="flex:2;" onclick="submitAdminPassword()">دخول</button>
+        </div>
+      </div>
+    </div>`;
+  }
   if(State._modalType==='product'){
     const p = State.editingProduct;
     return `<div class="modal-bg" onclick="if(event.target===this) closeModal()">
